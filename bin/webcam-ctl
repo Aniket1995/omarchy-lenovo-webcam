@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# webcam-ctl
+# Backend controller for Omarchy shell plugin io.github.aniket1995.lenovo-webcam
+# Specifically tailored for Lenovo 300 FHD Webcam (Sonix 17ef:4831)
+# ==============================================================================
+
+set -uo pipefail
+
+find_video_dev() {
+  for dev in /dev/video*; do
+    [[ -e "$dev" ]] || continue
+    if v4l2-ctl -d "$dev" --info 2>/dev/null | grep -qi "Lenovo"; then
+      if v4l2-ctl -d "$dev" --all 2>/dev/null | grep -q "Video Capture"; then
+        echo "$dev"
+        return 0
+      fi
+    fi
+  done
+  [[ -e "/dev/video2" ]] && echo "/dev/video2" && return 0
+  [[ -e "/dev/video0" ]] && echo "/dev/video0" && return 0
+  echo ""
+}
+
+find_usb_sysfs() {
+  for dev in /sys/bus/usb/devices/*; do
+    if [[ -f "$dev/idVendor" && -f "$dev/idProduct" ]]; then
+      local vid pid
+      vid=$(cat "$dev/idVendor" 2>/dev/null || true)
+      pid=$(cat "$dev/idProduct" 2>/dev/null || true)
+      if [[ "$vid" == "17ef" && "$pid" == "4831" ]]; then
+        echo "$dev"
+        return 0
+      fi
+    fi
+  done
+  echo ""
+}
+
+DEV=$(find_video_dev)
+USB_SYSFS=$(find_usb_sysfs)
+
+get_status() {
+  local is_enabled=true
+  local is_connected=true
+  local auth_writable=false
+  local auth_val=1
+
+  if [[ -n "$USB_SYSFS" && -f "$USB_SYSFS/authorized" ]]; then
+    auth_val=$(cat "$USB_SYSFS/authorized" 2>/dev/null || echo "1")
+    [[ -w "$USB_SYSFS/authorized" ]] && auth_writable=true
+    if [[ "$auth_val" == "0" ]]; then
+      is_enabled=false
+    fi
+  else
+    is_connected=false
+    is_enabled=false
+  fi
+
+  if [[ "$is_enabled" == "false" || -z "$DEV" || ! -e "$DEV" ]]; then
+    cat <<JSON
+{"connected":$is_connected,"enabled":$is_enabled,"device":"$DEV","name":"Lenovo FHD Webcam","brightness":0,"contrast":32,"gamma":106,"gain":0,"backlight_compensation":3,"sharpness":3,"saturation":53,"authorized_writable":$auth_writable}
+JSON
+    return 0
+  fi
+
+  local b=0 c=32 g=106 gn=0 bl=3 s=3 st=53
+  local raw
+  raw=$(v4l2-ctl -d "$DEV" -C brightness,contrast,gamma,gain,backlight_compensation,sharpness,saturation 2>/dev/null || true)
+
+  while IFS=': ' read -r key val; do
+    case "$key" in
+      brightness) b="$val" ;;
+      contrast) c="$val" ;;
+      gamma) g="$val" ;;
+      gain) gn="$val" ;;
+      backlight_compensation) bl="$val" ;;
+      sharpness) s="$val" ;;
+      saturation) st="$val" ;;
+    esac
+  done <<< "$raw"
+
+  cat <<JSON
+{"connected":true,"enabled":true,"device":"$DEV","name":"Lenovo FHD Webcam","brightness":$b,"contrast":$c,"gamma":$g,"gain":$gn,"backlight_compensation":$bl,"sharpness":$s,"saturation":$st,"authorized_writable":$auth_writable}
+JSON
+}
+
+set_power() {
+  local target="${1:-toggle}"
+  if [[ -z "$USB_SYSFS" || ! -f "$USB_SYSFS/authorized" ]]; then
+    get_status
+    return 0
+  fi
+
+  local current
+  current=$(cat "$USB_SYSFS/authorized" 2>/dev/null || echo "1")
+  local new_val
+
+  case "$target" in
+    off|disable|0) new_val="0" ;;
+    on|enable|1)   new_val="1" ;;
+    toggle)
+      if [[ "$current" == "1" ]]; then
+        new_val="0"
+      else
+        new_val="1"
+      fi
+      ;;
+    *) new_val="1" ;;
+  esac
+
+  if [[ -w "$USB_SYSFS/authorized" ]]; then
+    echo "$new_val" > "$USB_SYSFS/authorized"
+  else
+    # Try pkexec
+    pkexec sh -c "echo '$new_val' > '$USB_SYSFS/authorized'" >/dev/null 2>&1 || true
+  fi
+
+  sleep 0.4
+  get_status
+}
+
+set_control() {
+  local ctrl="${1:-}"
+  local val="${2:-}"
+  if [[ -n "$DEV" && -e "$DEV" && -n "$ctrl" && -n "$val" ]]; then
+    v4l2-ctl -d "$DEV" -c "${ctrl}=${val}" >/dev/null 2>&1 || true
+  fi
+  get_status
+}
+
+apply_preset() {
+  local preset="${1:-middle}"
+  if [[ -n "$DEV" && -e "$DEV" ]]; then
+    case "$preset" in
+      middle|balanced)
+        v4l2-ctl -d "$DEV" -c backlight_compensation=4 -c gamma=135 -c brightness=8 -c gain=8 -c contrast=32 >/dev/null 2>&1 || true
+        ;;
+      daylight|backlit)
+        v4l2-ctl -d "$DEV" -c backlight_compensation=6 -c gamma=180 -c brightness=20 -c gain=20 -c contrast=30 >/dev/null 2>&1 || true
+        ;;
+      night|lowlight)
+        v4l2-ctl -d "$DEV" -c backlight_compensation=2 -c gamma=140 -c brightness=10 -c gain=35 -c contrast=32 >/dev/null 2>&1 || true
+        ;;
+      reset)
+        v4l2-ctl -d "$DEV" -c backlight_compensation=3 -c gamma=106 -c brightness=0 -c gain=0 -c contrast=32 >/dev/null 2>&1 || true
+        ;;
+    esac
+  fi
+  get_status
+}
+
+autotune() {
+  local snap="/tmp/webcam_autotune.jpg"
+  local lum=45
+
+  if [[ -n "$DEV" && -e "$DEV" ]]; then
+    rm -f "$snap"
+    timeout 2 ffmpeg -y -f v4l2 -input_format mjpeg -video_size 640x480 -i "$DEV" -frames:v 1 "$snap" >/dev/null 2>&1 || true
+
+    if [[ -f "$snap" && -s "$snap" ]] && command -v magick >/dev/null 2>&1; then
+      lum=$(magick "$snap" -gravity center -crop 50%x50%+0+0 -colorspace Gray -format "%[fx:round(mean*100)]" info: 2>/dev/null || echo "45")
+    fi
+
+    if (( lum < 25 )); then
+      v4l2-ctl -d "$DEV" -c backlight_compensation=5 -c gamma=160 -c brightness=14 -c gain=14 >/dev/null 2>&1 || true
+    elif (( lum < 42 )); then
+      v4l2-ctl -d "$DEV" -c backlight_compensation=4 -c gamma=135 -c brightness=8 -c gain=8 >/dev/null 2>&1 || true
+    elif (( lum <= 65 )); then
+      v4l2-ctl -d "$DEV" -c backlight_compensation=3 -c gamma=115 -c brightness=2 -c gain=2 >/dev/null 2>&1 || true
+    else
+      v4l2-ctl -d "$DEV" -c backlight_compensation=1 -c gamma=95 -c brightness=-6 -c gain=0 >/dev/null 2>&1 || true
+    fi
+  fi
+
+  get_status
+}
+
+CMD="${1:---status}"
+
+case "$CMD" in
+  --status|status)
+    get_status
+    ;;
+  --toggle|toggle)
+    set_power toggle
+    ;;
+  --enable|enable)
+    set_power on
+    ;;
+  --disable|disable)
+    set_power off
+    ;;
+  --set|set)
+    set_control "${2:-}" "${3:-}"
+    ;;
+  --preset|preset)
+    apply_preset "${2:-middle}"
+    ;;
+  --autotune|autotune)
+    autotune
+    ;;
+  *)
+    get_status
+    ;;
+esac
