@@ -151,16 +151,37 @@ apply_preset() {
 }
 
 autotune() {
-  local snap="/tmp/webcam_autotune.jpg"
   local lum=45
+  local runtime_dir="${XDG_RUNTIME_DIR:-/tmp}/webcam-studio-${UID:-$(id -u)}"
+  mkdir -p "$runtime_dir"
+  chmod 0700 "$runtime_dir"
+
+  local snap
+  snap=$(mktemp "$runtime_dir/autotune.XXXXXX.jpg") || { get_status; return 1; }
+  chmod 0600 "$snap"
+
+  cleanup_autotune() {
+    if [[ -n "${snap:-}" && -e "$snap" ]]; then
+      rm -f "$snap" 2>/dev/null || true
+    fi
+  }
+  trap cleanup_autotune RETURN INT TERM EXIT
+
+  if [[ -L "$snap" ]]; then
+    cleanup_autotune
+    get_status
+    return 1
+  fi
 
   if [[ -n "$DEV" && -e "$DEV" ]]; then
-    rm -f "$snap"
     timeout 2 ffmpeg -y -f v4l2 -input_format mjpeg -video_size 640x480 -i "$DEV" -frames:v 1 "$snap" >/dev/null 2>&1 || true
 
-    if [[ -f "$snap" && -s "$snap" ]] && command -v magick >/dev/null 2>&1; then
+    if [[ -f "$snap" && -s "$snap" && ! -L "$snap" ]] && command -v magick >/dev/null 2>&1; then
       lum=$(magick "$snap" -gravity center -crop 50%x50%+0+0 -colorspace Gray -format "%[fx:round(mean*100)]" info: 2>/dev/null || echo "45")
     fi
+
+    # Explicitly remove captured frame immediately after analysis
+    cleanup_autotune
 
     if (( lum < 25 )); then
       v4l2-ctl -d "$DEV" -c backlight_compensation=5 -c gamma=160 -c brightness=14 -c gain=14 >/dev/null 2>&1 || true
@@ -171,6 +192,8 @@ autotune() {
     else
       v4l2-ctl -d "$DEV" -c backlight_compensation=1 -c gamma=95 -c brightness=-6 -c gain=0 >/dev/null 2>&1 || true
     fi
+  else
+    cleanup_autotune
   fi
 
   get_status
