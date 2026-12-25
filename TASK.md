@@ -29,3 +29,4 @@
 - [x] Harden `set_control` with strict allowlist/integer validation and replace `pkexec sh -c` in `set_power` with validated sysfs path + `pkexec tee`.
 - [x] Add regression tests covering temp-file-free `autotune`, error paths, and `set_control` validation in `tests/test_webcam_ctl.sh`.
 - [x] Run test suite and `omarchy plugin validate`, push to `main`, and request reopen of Marketplace issue `#16057`.
+- [x] Qualify bare `Color.*` references as `Commons.Color.*` in `Panel.qml` and `WebcamSliderRow.qml` for Qt 6.12 / Omarchy 4.5–4.6+ compatibility (`compat-check.js` returns `[]`).

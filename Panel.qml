@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -156,7 +157,7 @@ Panel {
           width: Style.space(8)
           height: Style.space(2)
           radius: 1
-          color: root.isCameraOn ? Color.accent : Color.urgent
+          color: root.isCameraOn ? Commons.Color.accent : Commons.Color.urgent
         }
       }
     }
@@ -209,7 +210,7 @@ Panel {
               font.family: Style.font.family
               font.pixelSize: Style.font.title
               font.bold: true
-              color: Color.foreground
+              color: Commons.Color.foreground
             }
 
             Text {
@@ -230,10 +231,10 @@ Panel {
             height: Style.space(24)
             radius: Style.space(12)
             color: root.isCameraOn
-              ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.18)
-              : Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.18)
+              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
+              : Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.18)
             border.width: 1
-            border.color: root.isCameraOn ? Color.accent : Color.urgent
+            border.color: root.isCameraOn ? Commons.Color.accent : Commons.Color.urgent
 
             Row {
               id: statusRow
@@ -245,7 +246,7 @@ Panel {
                 width: Style.space(6)
                 height: Style.space(6)
                 radius: 3
-                color: root.isCameraOn ? Color.accent : Color.urgent
+                color: root.isCameraOn ? Commons.Color.accent : Commons.Color.urgent
               }
 
               Text {
@@ -254,7 +255,7 @@ Panel {
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
                 font.bold: true
-                color: root.isCameraOn ? Color.accent : Color.urgent
+                color: root.isCameraOn ? Commons.Color.accent : Commons.Color.urgent
               }
             }
 
@@ -271,9 +272,9 @@ Panel {
           width: parent.width
           bordered: true
           background: root.isCalibrating
-            ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.28)
-            : Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.12)
-          foreground: Color.accent
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.28)
+            : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.12)
+          foreground: Commons.Color.accent
           text: root.isCalibrating ? "Analyzing Exposure..." : "Auto-Calibrate Exposure"
           iconText: "\uf030"
           enabled: root.isCameraOn
@@ -310,10 +311,10 @@ Panel {
               bordered: true
               text: "Balanced (Middle)"
               active: root.activePreset === "balanced"
-              foreground: active ? Color.accent : Color.foreground
+              foreground: active ? Commons.Color.accent : Commons.Color.foreground
               background: active
-                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
-                : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.06)
+                ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+                : Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.06)
               onClicked: root.applyPreset("balanced")
             }
 
@@ -322,10 +323,10 @@ Panel {
               bordered: true
               text: "Daylight (Backlit)"
               active: root.activePreset === "daylight"
-              foreground: active ? Color.accent : Color.foreground
+              foreground: active ? Commons.Color.accent : Commons.Color.foreground
               background: active
-                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
-                : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.06)
+                ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+                : Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.06)
               onClicked: root.applyPreset("daylight")
             }
 
@@ -334,10 +335,10 @@ Panel {
               bordered: true
               text: "Night (Low Light)"
               active: root.activePreset === "night"
-              foreground: active ? Color.accent : Color.foreground
+              foreground: active ? Commons.Color.accent : Commons.Color.foreground
               background: active
-                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
-                : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.06)
+                ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+                : Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.06)
               onClicked: root.applyPreset("night")
             }
 
@@ -346,10 +347,10 @@ Panel {
               bordered: true
               text: "Factory Reset"
               active: root.activePreset === "reset"
-              foreground: active ? Color.accent : Color.foreground
+              foreground: active ? Commons.Color.accent : Commons.Color.foreground
               background: active
-                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
-                : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.06)
+                ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+                : Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.06)
               onClicked: root.applyPreset("reset")
             }
           }

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 ColumnLayout {
@@ -25,7 +26,7 @@ ColumnLayout {
       text: root.label
       font.family: Style.font.family
       font.pixelSize: Style.font.body
-      color: Color.foreground
+      color: Commons.Color.foreground
       Layout.fillWidth: true
     }
 
@@ -35,7 +36,7 @@ ColumnLayout {
       font.family: Style.font.family
       font.pixelSize: Style.font.body
       font.bold: true
-      color: Color.accent
+      color: Commons.Color.accent
     }
   }
 
