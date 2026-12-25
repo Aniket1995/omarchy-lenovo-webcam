@@ -109,11 +109,13 @@ set_power() {
     *) new_val="1" ;;
   esac
 
-  if [[ -w "$USB_SYSFS/authorized" ]]; then
-    echo "$new_val" > "$USB_SYSFS/authorized"
-  else
-    # Try pkexec
-    pkexec sh -c "echo '$new_val' > '$USB_SYSFS/authorized'" >/dev/null 2>&1 || true
+  if [[ "$USB_SYSFS" =~ ^/sys/bus/usb/devices/[0-9a-zA-Z._:-]+$ && -f "$USB_SYSFS/authorized" && ! -L "$USB_SYSFS/authorized" ]]; then
+    if [[ -w "$USB_SYSFS/authorized" ]]; then
+      printf '%s\n' "$new_val" > "$USB_SYSFS/authorized"
+    else
+      # Avoid sh -c interpolation when escalating; pass value on stdin to tee.
+      printf '%s\n' "$new_val" | pkexec tee "$USB_SYSFS/authorized" >/dev/null 2>&1 || true
+    fi
   fi
 
   sleep 0.4
@@ -123,7 +125,20 @@ set_power() {
 set_control() {
   local ctrl="${1:-}"
   local val="${2:-}"
-  if [[ -n "$DEV" && -e "$DEV" && -n "$ctrl" && -n "$val" ]]; then
+  case "$ctrl" in
+    brightness|contrast|gamma|gain|backlight_compensation|sharpness|saturation) ;;
+    *)
+      echo "Invalid control: $ctrl" >&2
+      get_status
+      return 1
+      ;;
+  esac
+  if [[ ! "$val" =~ ^-?[0-9]+$ ]]; then
+    echo "Invalid value: $val" >&2
+    get_status
+    return 1
+  fi
+  if [[ -n "$DEV" && -e "$DEV" ]]; then
     v4l2-ctl -d "$DEV" -c "${ctrl}=${val}" >/dev/null 2>&1 || true
   fi
   get_status
@@ -151,49 +166,49 @@ apply_preset() {
 }
 
 autotune() {
-  local lum=45
-  local runtime_dir="${XDG_RUNTIME_DIR:-/tmp}/webcam-studio-${UID:-$(id -u)}"
-  mkdir -p "$runtime_dir"
-  chmod 0700 "$runtime_dir"
+  if [[ -z "$DEV" || ! -e "$DEV" ]]; then
+    get_status
+    return 0
+  fi
 
-  local snap
-  snap=$(mktemp "$runtime_dir/autotune.XXXXXX.jpg") || { get_status; return 1; }
-  chmod 0600 "$snap"
-
-  cleanup_autotune() {
-    if [[ -n "${snap:-}" && -e "$snap" ]]; then
-      rm -f "$snap" 2>/dev/null || true
-    fi
-  }
-  trap cleanup_autotune RETURN INT TERM EXIT
-
-  if [[ -L "$snap" ]]; then
-    cleanup_autotune
+  if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v magick >/dev/null 2>&1; then
+    echo "autotune requires ffmpeg and imagemagick" >&2
     get_status
     return 1
   fi
 
-  if [[ -n "$DEV" && -e "$DEV" ]]; then
-    timeout 2 ffmpeg -y -f v4l2 -input_format mjpeg -video_size 640x480 -i "$DEV" -frames:v 1 "$snap" >/dev/null 2>&1 || true
+  # Stream the captured MJPEG frame straight into ImageMagick over a pipe so
+  # no temporary frame file or shared /tmp directory is ever created on disk.
+  local lum
+  if ! lum=$(
+    set -o pipefail
+    timeout -k 1 3 ffmpeg -nostdin -loglevel error \
+      -f v4l2 -input_format mjpeg -video_size 640x480 -i "$DEV" \
+      -frames:v 1 -f image2pipe -vcodec mjpeg pipe:1 2>/dev/null \
+    | timeout -k 1 3 magick jpeg:- \
+      -gravity center -crop 50%x50%+0+0 -colorspace Gray \
+      -format "%[fx:round(mean*100)]" info: 2>/dev/null
+  ); then
+    echo "autotune failed to capture or analyze frame" >&2
+    get_status
+    return 1
+  fi
 
-    if [[ -f "$snap" && -s "$snap" && ! -L "$snap" ]] && command -v magick >/dev/null 2>&1; then
-      lum=$(magick "$snap" -gravity center -crop 50%x50%+0+0 -colorspace Gray -format "%[fx:round(mean*100)]" info: 2>/dev/null || echo "45")
-    fi
+  if [[ ! "$lum" =~ ^[0-9]+$ ]]; then
+    echo "autotune received invalid luminance reading" >&2
+    get_status
+    return 1
+  fi
 
-    # Explicitly remove captured frame immediately after analysis
-    cleanup_autotune
-
-    if (( lum < 25 )); then
-      v4l2-ctl -d "$DEV" -c backlight_compensation=5 -c gamma=160 -c brightness=14 -c gain=14 >/dev/null 2>&1 || true
-    elif (( lum < 42 )); then
-      v4l2-ctl -d "$DEV" -c backlight_compensation=4 -c gamma=135 -c brightness=8 -c gain=8 >/dev/null 2>&1 || true
-    elif (( lum <= 65 )); then
-      v4l2-ctl -d "$DEV" -c backlight_compensation=3 -c gamma=115 -c brightness=2 -c gain=2 >/dev/null 2>&1 || true
-    else
-      v4l2-ctl -d "$DEV" -c backlight_compensation=1 -c gamma=95 -c brightness=-6 -c gain=0 >/dev/null 2>&1 || true
-    fi
+  local lum_val=$((10#$lum))
+  if (( lum_val < 25 )); then
+    v4l2-ctl -d "$DEV" -c backlight_compensation=5 -c gamma=160 -c brightness=14 -c gain=14 >/dev/null 2>&1 || true
+  elif (( lum_val < 42 )); then
+    v4l2-ctl -d "$DEV" -c backlight_compensation=4 -c gamma=135 -c brightness=8 -c gain=8 >/dev/null 2>&1 || true
+  elif (( lum_val <= 65 )); then
+    v4l2-ctl -d "$DEV" -c backlight_compensation=3 -c gamma=115 -c brightness=2 -c gain=2 >/dev/null 2>&1 || true
   else
-    cleanup_autotune
+    v4l2-ctl -d "$DEV" -c backlight_compensation=1 -c gamma=95 -c brightness=-6 -c gain=0 >/dev/null 2>&1 || true
   fi
 
   get_status
