@@ -67,13 +67,29 @@ sudo pacman -S --needed v4l-utils ffmpeg imagemagick
 
 ---
 
-## Optional: Passwordless Camera On/Off Toggle
+## Optional: Passwordless Camera On/Off Toggle (Group-Scoped)
 
-To allow the hardware power toggle to change USB authorization without prompting for root authorization, add a udev rule:
+To allow your desktop user to toggle USB authorization without granting every local account write access (`0666`), create a dedicated `webcam` group and restrict the sysfs `authorized` node to `0660`:
 
 ```bash
-echo 'ACTION=="add|change", SUBSYSTEM=="usb", ATTRS{idVendor}=="17ef", ATTRS{idProduct}=="4831", RUN+="/bin/chmod 0666 /sys$env{DEVPATH}/authorized"' | sudo tee /etc/udev/rules.d/99-lenovo-webcam.rules
+sudo groupadd -f webcam
+sudo usermod -aG webcam "$USER"
+```
+
+Log out and back in (or reboot) for group membership to take effect, then add the udev rule:
+
+```bash
+printf 'ACTION=="add|change", SUBSYSTEM=="usb", ATTRS{idVendor}=="17ef", ATTRS{idProduct}=="4831", RUN+="/usr/bin/chgrp webcam /sys$env{DEVPATH}/authorized", RUN+="/usr/bin/chmod 0660 /sys$env{DEVPATH}/authorized"\n' | sudo tee /etc/udev/rules.d/99-lenovo-webcam.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+To remove the permission rule and revert to root-only access:
+
+```bash
+sudo rm -f /etc/udev/rules.d/99-lenovo-webcam.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+sudo gpasswd -d "$USER" webcam
+sudo groupdel webcam
 ```
 
 ---
