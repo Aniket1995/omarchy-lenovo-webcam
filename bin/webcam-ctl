@@ -7,7 +7,11 @@
 
 set -uo pipefail
 
-CMD_TIMEOUT="${WEBCAM_CMD_TIMEOUT:-2}"
+CMD_TIMEOUT="${WEBCAM_CMD_TIMEOUT-2}"
+if [[ ! "$CMD_TIMEOUT" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v t="$CMD_TIMEOUT" 'BEGIN { exit (t > 0 ? 0 : 1) }'; then
+  echo "Invalid WEBCAM_CMD_TIMEOUT: $CMD_TIMEOUT" >&2
+  exit 1
+fi
 
 v4l2_run() {
   timeout -k 1 "$CMD_TIMEOUT" v4l2-ctl "$@"
@@ -44,10 +48,10 @@ find_video_dev() {
     # Bind strictly to the Lenovo 17ef:4831 USB device tree; never fall back to another camera.
     if [[ "$real_dev" == "$real_usb" || "$real_dev" == "$real_usb"/* ]]; then
       local dev="/dev/$(basename "$vnode")"
-      # Match "Video Capture" only inside Device Caps (metadata-only nodes still list it under Capabilities).
+      # Match exact "Video Capture" only inside Device Caps (metadata-only nodes still list it under Capabilities).
       if [[ -c "$dev" ]] && v4l2_run -d "$dev" --all 2>/dev/null \
-          | awk '/Device Caps[[:space:]]*:/{flag=1; next} flag && /^[^[:space:]]/{flag=0} flag' \
-          | grep -q "Video Capture"; then
+          | awk '/Device Caps[[:space:]]*:/{flag=1; next} flag && (/^$/ || /^[^[:space:]]/){flag=0} flag' \
+          | grep -Eq '^[[:space:]]+Video Capture[[:space:]]*$'; then
         echo "$dev"
         return 0
       fi
@@ -57,7 +61,11 @@ find_video_dev() {
 }
 
 USB_SYSFS=$(find_usb_sysfs)
-DEV=$(find_video_dev "$USB_SYSFS")
+DEV=""
+if [[ -n "$USB_SYSFS" && -f "$USB_SYSFS/authorized" && ! -L "$USB_SYSFS/authorized" \
+      && "$(cat "$USB_SYSFS/authorized" 2>/dev/null || echo "0")" == "1" ]]; then
+  DEV=$(find_video_dev "$USB_SYSFS")
+fi
 
 is_lenovo_ready() {
   [[ -n "$USB_SYSFS" && -f "$USB_SYSFS/authorized" && ! -L "$USB_SYSFS/authorized" ]] || return 1
@@ -95,6 +103,7 @@ JSON
   raw=$(v4l2_run -d "$DEV" -C brightness,contrast,gamma,gain,backlight_compensation,sharpness,saturation 2>/dev/null || true)
 
   while IFS=': ' read -r key val; do
+    [[ "$val" =~ ^-?[0-9]+$ ]] || continue
     case "$key" in
       brightness) b="$val" ;;
       contrast) c="$val" ;;
@@ -145,6 +154,11 @@ set_power() {
   fi
 
   sleep 0.4
+  if [[ "$new_val" == "0" ]]; then
+    DEV=""
+  else
+    DEV=$(find_video_dev "$USB_SYSFS")
+  fi
   get_status
 }
 
@@ -247,31 +261,33 @@ autotune() {
   get_status
 }
 
-CMD="${1:---status}"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  CMD="${1:---status}"
 
-case "$CMD" in
-  --status|status)
-    get_status
-    ;;
-  --toggle|toggle)
-    set_power toggle
-    ;;
-  --enable|enable)
-    set_power on
-    ;;
-  --disable|disable)
-    set_power off
-    ;;
-  --set|set)
-    set_control "${2:-}" "${3:-}"
-    ;;
-  --preset|preset)
-    apply_preset "${2:-middle}"
-    ;;
-  --autotune|autotune)
-    autotune
-    ;;
-  *)
-    get_status
-    ;;
-esac
+  case "$CMD" in
+    --status|status)
+      get_status
+      ;;
+    --toggle|toggle)
+      set_power toggle
+      ;;
+    --enable|enable)
+      set_power on
+      ;;
+    --disable|disable)
+      set_power off
+      ;;
+    --set|set)
+      set_control "${2:-}" "${3:-}"
+      ;;
+    --preset|preset)
+      apply_preset "${2:-middle}"
+      ;;
+    --autotune|autotune)
+      autotune
+      ;;
+    *)
+      get_status
+      ;;
+  esac
+fi

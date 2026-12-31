@@ -31,6 +31,7 @@ Panel {
   property bool isCalibrating: false
   property var pendingControls: ({})
   property var pendingAction: null
+  property string runningAction: ""
 
   readonly property string binScript: Qt.resolvedUrl("bin/webcam-ctl").toString().replace(/^file:\/\//, "")
 
@@ -48,9 +49,12 @@ Panel {
     root.backlightVal = Number(data.backlight_compensation) || 0
   }
 
+  function hasPendingWork() {
+    return controlDebounceTimer.running || Object.keys(root.pendingControls).length > 0 || root.pendingAction !== null
+  }
+
   function fetchStatus() {
-    if (!statusProc.running && !actionProc.running && !controlDebounceTimer.running
-        && Object.keys(root.pendingControls).length === 0 && !root.pendingAction) {
+    if (!statusProc.running && !actionProc.running && !root.hasPendingWork()) {
       statusProc.running = true
     }
   }
@@ -67,10 +71,12 @@ Panel {
     if (root.pendingAction) {
       var act = root.pendingAction
       root.pendingAction = null
+      root.runningAction = act[0]
       actionProc.command = [root.binScript].concat(act)
       actionProc.running = true
       return
     }
+    if (controlDebounceTimer.running) return
     var keys = Object.keys(root.pendingControls)
     if (keys.length > 0) {
       var ctrl = keys[0]
@@ -78,6 +84,7 @@ Panel {
       var next = Object.assign({}, root.pendingControls)
       delete next[ctrl]
       root.pendingControls = next
+      root.runningAction = "set"
       actionProc.command = [root.binScript, "set", ctrl, String(val)]
       actionProc.running = true
     }
@@ -128,14 +135,20 @@ Panel {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        // Defer applying status if more slider drags are queued so UI stays responsive.
-        if (Object.keys(root.pendingControls).length === 0 && !root.pendingAction) {
+        // Defer applying status if more actions/drags are queued so UI stays responsive.
+        if (!root.hasPendingWork()) {
           root.handleStatus(text)
         }
-        root.isCalibrating = false
+        if (root.runningAction === "autotune") {
+          root.isCalibrating = false
+        }
       }
     }
     onExited: {
+      if (root.runningAction === "autotune") {
+        root.isCalibrating = false
+      }
+      root.runningAction = ""
       root.dispatchNext()
     }
   }
@@ -146,8 +159,10 @@ Panel {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        root.handleStatus(text)
-        root.isCalibrating = false
+        // Ignore stale in-flight poll responses once a user edit or action is pending/running.
+        if (!actionProc.running && !root.hasPendingWork()) {
+          root.handleStatus(text)
+        }
       }
     }
   }

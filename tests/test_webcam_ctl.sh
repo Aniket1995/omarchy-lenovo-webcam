@@ -83,6 +83,14 @@ if (( ! HAS_LENOVO )); then
   test ! -s "$LOG_FILE" || { echo "FAIL: disconnected Lenovo must never invoke v4l2-ctl" >&2; exit 1; }
 fi
 
+echo "Testing WEBCAM_CMD_TIMEOUT validation..."
+for bad_t in "" "0" "abc" "-1"; do
+  if WEBCAM_CMD_TIMEOUT="$bad_t" "$BIN" status >/dev/null 2>&1; then
+    echo "FAIL: WEBCAM_CMD_TIMEOUT='$bad_t' should have been rejected" >&2
+    exit 1
+  fi
+done
+
 echo "Testing static checks: strict USB binding, Device Caps filter, timeouts, debounced QML, no pkexec sh -c..."
 ! grep -q 'pkexec sh -c' "$BIN"
 ! grep -q 'webcam-studio' "$BIN"
@@ -90,25 +98,79 @@ echo "Testing static checks: strict USB binding, Device Caps filter, timeouts, d
 ! grep -q 'echo "/dev/video0"' "$BIN"
 grep -q 'Device Caps' "$BIN"
 grep -q 'sort -V' "$BIN"
-! grep -qE '(^|[[:space:]])v4l2-ctl[[:space:]]' "$BIN" || grep -nE '(^|[[:space:]])v4l2-ctl[[:space:]]' "$BIN" | grep -vq 'timeout -k 1' && {
-  echo "FAIL: found bare v4l2-ctl invocation without timeout" >&2
-  exit 1
-} || true
-! grep -q 'Util.execDetached' "$REPO_DIR/Panel.qml"
-grep -q 'controlDebounceTimer' "$REPO_DIR/Panel.qml"
-grep -q '!controlDebounceTimer.running' "$REPO_DIR/Panel.qml"
-
-echo "Testing Device Caps filter against metadata-only vs capture v4l2-ctl output..."
-dev_caps_filter='awk '\''/Device Caps[[:space:]]*:/{flag=1; next} flag && /^[^[:space:]]/{flag=0} flag'\'''
-meta_sample=$'\tCapabilities     : 0x84a00001\n\t\tVideo Capture\n\t\tMetadata Capture\n\tDevice Caps      : 0x04a00000\n\t\tMetadata Capture\nMedia Driver Info:'
-cap_sample=$'\tCapabilities     : 0x84a00001\n\t\tVideo Capture\n\t\tMetadata Capture\n\tDevice Caps      : 0x04200001\n\t\tVideo Capture\nMedia Driver Info:'
-if printf '%s\n' "$meta_sample" | eval "$dev_caps_filter" | grep -q "Video Capture"; then
-  echo "FAIL: Device Caps filter falsely matched metadata-only node" >&2
+grep -q 'v4l2_run()' "$BIN"
+# Strip comments, then reject any direct v4l2-ctl call except the single line inside v4l2_run().
+bare_calls=$(sed 's/#.*//' "$BIN" | grep -nE '([^[:alnum:]_-]|^)(/[^[:space:]]*/)?v4l2-ctl([^[:alnum:]_-]|$)' | grep -v 'timeout -k 1 "\$CMD_TIMEOUT" v4l2-ctl' || true)
+if [[ -n "$bare_calls" ]]; then
+  echo "FAIL: found bare v4l2-ctl invocation without timeout:" >&2
+  echo "$bare_calls" >&2
   exit 1
 fi
-printf '%s\n' "$cap_sample" | eval "$dev_caps_filter" | grep -q "Video Capture" || {
-  echo "FAIL: Device Caps filter missed capture node" >&2
-  exit 1
+! grep -q 'Util.execDetached' "$REPO_DIR/Panel.qml"
+grep -q 'controlDebounceTimer' "$REPO_DIR/Panel.qml"
+grep -q 'hasPendingWork()' "$REPO_DIR/Panel.qml"
+
+echo "Testing restored mocked autotune (thresholds, fail-closed, zero temp files)..."
+cat > "$MOCK_BIN/ffmpeg" <<'EOF'
+#!/usr/bin/env bash
+[[ "${MOCK_FFMPEG_FAIL:-0}" == "1" ]] && exit 1
+printf '\xff\xd8\xff\xd9'
+EOF
+cat > "$MOCK_BIN/magick" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+[[ "${MOCK_MAGICK_FAIL:-0}" == "1" ]] && exit 1
+printf '%s\n' "${MOCK_LUM:-50}"
+EOF
+chmod +x "$MOCK_BIN/ffmpeg" "$MOCK_BIN/magick"
+
+# Source bin/webcam-ctl functions directly and stub readiness to test autotune paths without hardware.
+AUTH_DIR="$TEST_DIR/usb"; mkdir -p "$AUTH_DIR"; echo 1 > "$AUTH_DIR/authorized"
+: > "$LOG_FILE"
+env -u XDG_RUNTIME_DIR TMPDIR="$TEST_TMP" PATH="$MOCK_BIN:$PATH" MOCK_V4L2_LOG="$LOG_FILE" MOCK_LUM="15" \
+  bash -c 'source "$1"; USB_SYSFS="$2"; DEV="/dev/null"; is_lenovo_ready() { return 0; }; autotune >/dev/null' _ "$BIN" "$AUTH_DIR"
+test -z "$(ls -A "$TEST_TMP")"
+grep -q 'brightness=14' "$LOG_FILE"
+
+: > "$LOG_FILE"
+env -u XDG_RUNTIME_DIR TMPDIR="$TEST_TMP" PATH="$MOCK_BIN:$PATH" MOCK_V4L2_LOG="$LOG_FILE" MOCK_LUM="80" \
+  bash -c 'source "$1"; USB_SYSFS="$2"; DEV="/dev/null"; is_lenovo_ready() { return 0; }; autotune >/dev/null' _ "$BIN" "$AUTH_DIR"
+grep -q 'brightness=-6' "$LOG_FILE"
+
+: > "$LOG_FILE"
+if env -u XDG_RUNTIME_DIR TMPDIR="$TEST_TMP" PATH="$MOCK_BIN:$PATH" MOCK_V4L2_LOG="$LOG_FILE" MOCK_FFMPEG_FAIL="1" \
+  bash -c 'source "$1"; USB_SYSFS="$2"; DEV="/dev/null"; is_lenovo_ready() { return 0; }; autotune >/dev/null 2>&1' _ "$BIN" "$AUTH_DIR"; then
+  echo "FAIL: autotune should fail when ffmpeg fails" >&2; exit 1
+fi
+! grep -q -- '-c ' "$LOG_FILE"
+
+: > "$LOG_FILE"
+if env -u XDG_RUNTIME_DIR TMPDIR="$TEST_TMP" PATH="$MOCK_BIN:$PATH" MOCK_V4L2_LOG="$LOG_FILE" MOCK_MAGICK_FAIL="1" \
+  bash -c 'source "$1"; USB_SYSFS="$2"; DEV="/dev/null"; is_lenovo_ready() { return 0; }; autotune >/dev/null 2>&1' _ "$BIN" "$AUTH_DIR"; then
+  echo "FAIL: autotune should fail when magick fails" >&2; exit 1
+fi
+! grep -q -- '-c ' "$LOG_FILE"
+
+: > "$LOG_FILE"
+if env -u XDG_RUNTIME_DIR TMPDIR="$TEST_TMP" PATH="$MOCK_BIN:$PATH" MOCK_V4L2_LOG="$LOG_FILE" MOCK_LUM="bad" \
+  bash -c 'source "$1"; USB_SYSFS="$2"; DEV="/dev/null"; is_lenovo_ready() { return 0; }; autotune >/dev/null 2>&1' _ "$BIN" "$AUTH_DIR"; then
+  echo "FAIL: autotune should fail on non-numeric luminance" >&2; exit 1
+fi
+! grep -q -- '-c ' "$LOG_FILE"
+
+echo "Testing real bin/webcam-ctl Device Caps awk/grep filter..."
+meta_sample=$'\tCapabilities     : 0x84a00001\n\t\tVideo Capture\n\t\tMetadata Capture\n\tDevice Caps      : 0x04a00000\n\t\tMetadata Capture\n\n\tOther Section:\n\t\tVideo Capture'
+mplan_sample=$'\tDevice Caps      : 0x04201000\n\t\tVideo Capture Multiplanar\nMedia Driver Info:'
+cap_sample=$'\tCapabilities     : 0x84a00001\n\t\tMetadata Capture\n\tDevice Caps      : 0x04200001\n\t\tVideo Capture\nMedia Driver Info:'
+pipeline=$(sed -n '/awk .*Device Caps/,/grep -Eq/{p}' "$BIN" | sed '1s/^[[:space:]]*| //; $s/; then$//')
+if printf '%s\n' "$meta_sample" | bash -c "cat | $pipeline"; then
+  echo "FAIL: real Device Caps filter matched metadata-only or post-blank-line section" >&2; exit 1
+fi
+if printf '%s\n' "$mplan_sample" | bash -c "cat | $pipeline"; then
+  echo "FAIL: real Device Caps filter matched Multiplanar instead of exact Video Capture" >&2; exit 1
+fi
+printf '%s\n' "$cap_sample" | bash -c "cat | $pipeline" || {
+  echo "FAIL: real Device Caps filter missed true Video Capture node" >&2; exit 1
 }
 
 echo "All webcam-ctl tests passed successfully."
