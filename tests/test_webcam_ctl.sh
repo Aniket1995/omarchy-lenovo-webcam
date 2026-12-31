@@ -83,16 +83,32 @@ if (( ! HAS_LENOVO )); then
   test ! -s "$LOG_FILE" || { echo "FAIL: disconnected Lenovo must never invoke v4l2-ctl" >&2; exit 1; }
 fi
 
-echo "Testing static checks: strict USB binding, timeouts, debounced QML, no pkexec sh -c..."
+echo "Testing static checks: strict USB binding, Device Caps filter, timeouts, debounced QML, no pkexec sh -c..."
 ! grep -q 'pkexec sh -c' "$BIN"
 ! grep -q 'webcam-studio' "$BIN"
 ! grep -q 'echo "/dev/video2"' "$BIN"
 ! grep -q 'echo "/dev/video0"' "$BIN"
+grep -q 'Device Caps' "$BIN"
+grep -q 'sort -V' "$BIN"
 ! grep -qE '(^|[[:space:]])v4l2-ctl[[:space:]]' "$BIN" || grep -nE '(^|[[:space:]])v4l2-ctl[[:space:]]' "$BIN" | grep -vq 'timeout -k 1' && {
   echo "FAIL: found bare v4l2-ctl invocation without timeout" >&2
   exit 1
 } || true
 ! grep -q 'Util.execDetached' "$REPO_DIR/Panel.qml"
 grep -q 'controlDebounceTimer' "$REPO_DIR/Panel.qml"
+grep -q '!controlDebounceTimer.running' "$REPO_DIR/Panel.qml"
+
+echo "Testing Device Caps filter against metadata-only vs capture v4l2-ctl output..."
+dev_caps_filter='awk '\''/Device Caps[[:space:]]*:/{flag=1; next} flag && /^[^[:space:]]/{flag=0} flag'\'''
+meta_sample=$'\tCapabilities     : 0x84a00001\n\t\tVideo Capture\n\t\tMetadata Capture\n\tDevice Caps      : 0x04a00000\n\t\tMetadata Capture\nMedia Driver Info:'
+cap_sample=$'\tCapabilities     : 0x84a00001\n\t\tVideo Capture\n\t\tMetadata Capture\n\tDevice Caps      : 0x04200001\n\t\tVideo Capture\nMedia Driver Info:'
+if printf '%s\n' "$meta_sample" | eval "$dev_caps_filter" | grep -q "Video Capture"; then
+  echo "FAIL: Device Caps filter falsely matched metadata-only node" >&2
+  exit 1
+fi
+printf '%s\n' "$cap_sample" | eval "$dev_caps_filter" | grep -q "Video Capture" || {
+  echo "FAIL: Device Caps filter missed capture node" >&2
+  exit 1
+}
 
 echo "All webcam-ctl tests passed successfully."

@@ -35,7 +35,8 @@ find_video_dev() {
   real_usb=$(readlink -f "$usb_sysfs" 2>/dev/null || true)
   [[ -n "$real_usb" ]] || { echo ""; return 0; }
 
-  for vnode in /sys/class/video4linux/video*; do
+  local vnode
+  while IFS= read -r vnode; do
     [[ -d "$vnode" ]] || continue
     local real_dev
     real_dev=$(readlink -f "$vnode/device" 2>/dev/null || true)
@@ -43,12 +44,15 @@ find_video_dev() {
     # Bind strictly to the Lenovo 17ef:4831 USB device tree; never fall back to another camera.
     if [[ "$real_dev" == "$real_usb" || "$real_dev" == "$real_usb"/* ]]; then
       local dev="/dev/$(basename "$vnode")"
-      if [[ -c "$dev" ]] && v4l2_run -d "$dev" --all 2>/dev/null | grep -q "Video Capture"; then
+      # Match "Video Capture" only inside Device Caps (metadata-only nodes still list it under Capabilities).
+      if [[ -c "$dev" ]] && v4l2_run -d "$dev" --all 2>/dev/null \
+          | awk '/Device Caps[[:space:]]*:/{flag=1; next} flag && /^[^[:space:]]/{flag=0} flag' \
+          | grep -q "Video Capture"; then
         echo "$dev"
         return 0
       fi
     fi
-  done
+  done < <(printf '%s\n' /sys/class/video4linux/video* | sort -V)
   echo ""
 }
 

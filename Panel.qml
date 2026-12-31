@@ -49,7 +49,8 @@ Panel {
   }
 
   function fetchStatus() {
-    if (!statusProc.running && !actionProc.running) {
+    if (!statusProc.running && !actionProc.running && !controlDebounceTimer.running
+        && Object.keys(root.pendingControls).length === 0 && !root.pendingAction) {
       statusProc.running = true
     }
   }
