@@ -18,9 +18,9 @@ Panel {
   implicitHeight: button.implicitHeight
 
   // Hardware state
-  property bool connected: true
-  property bool isCameraOn: true
-  property string devNode: "/dev/video2"
+  property bool connected: false
+  property bool isCameraOn: false
+  property string devNode: ""
   property string camName: "Lenovo FHD Webcam"
   property int brightnessVal: 8
   property int contrastVal: 32
@@ -29,6 +29,8 @@ Panel {
   property int backlightVal: 4
   property string activePreset: "balanced"
   property bool isCalibrating: false
+  property var pendingControls: ({})
+  property var pendingAction: null
 
   readonly property string binScript: Qt.resolvedUrl("bin/webcam-ctl").toString().replace(/^file:\/\//, "")
 
@@ -37,7 +39,7 @@ Panel {
     if (!data) return
     root.connected = data.connected === true
     root.isCameraOn = data.enabled === true && root.connected
-    if (data.device) root.devNode = String(data.device)
+    root.devNode = data.device ? String(data.device) : ""
     if (data.name) root.camName = String(data.name)
     root.brightnessVal = Number(data.brightness) || 0
     root.contrastVal = Number(data.contrast) || 32
@@ -47,42 +49,93 @@ Panel {
   }
 
   function fetchStatus() {
-    if (!statusProc.running) {
+    if (!statusProc.running && !actionProc.running) {
       statusProc.running = true
     }
   }
 
+  function enqueueAction(args) {
+    root.pendingAction = args
+    if (!actionProc.running) {
+      dispatchNext()
+    }
+  }
+
+  function dispatchNext() {
+    if (actionProc.running) return
+    if (root.pendingAction) {
+      var act = root.pendingAction
+      root.pendingAction = null
+      actionProc.command = [root.binScript].concat(act)
+      actionProc.running = true
+      return
+    }
+    var keys = Object.keys(root.pendingControls)
+    if (keys.length > 0) {
+      var ctrl = keys[0]
+      var val = root.pendingControls[ctrl]
+      var next = Object.assign({}, root.pendingControls)
+      delete next[ctrl]
+      root.pendingControls = next
+      actionProc.command = [root.binScript, "set", ctrl, String(val)]
+      actionProc.running = true
+    }
+  }
+
   function togglePower() {
-    Util.execDetached(root.binScript + " toggle")
-    updateTimer.interval = 600
-    updateTimer.restart()
+    root.enqueueAction(["toggle"])
   }
 
   function setControl(ctrl, val) {
-    Util.execDetached(root.binScript + " set " + ctrl + " " + Math.round(val))
-    updateTimer.restart()
+    var rounded = Math.round(val)
+    if (ctrl === "brightness") root.brightnessVal = rounded
+    else if (ctrl === "contrast") root.contrastVal = rounded
+    else if (ctrl === "gamma") root.gammaVal = rounded
+    else if (ctrl === "gain") root.gainVal = rounded
+    else if (ctrl === "backlight_compensation") root.backlightVal = rounded
+    var next = Object.assign({}, root.pendingControls)
+    next[ctrl] = rounded
+    root.pendingControls = next
+    controlDebounceTimer.restart()
   }
 
   function applyPreset(presetName) {
     root.activePreset = presetName
-    Util.execDetached(root.binScript + " preset " + presetName)
-    updateTimer.restart()
+    root.pendingControls = ({})
+    controlDebounceTimer.stop()
+    root.enqueueAction(["preset", presetName])
   }
 
   function runAutoTune() {
     root.isCalibrating = true
     root.activePreset = "custom"
-    autoTuneTimer.restart()
+    root.pendingControls = ({})
+    controlDebounceTimer.stop()
+    root.enqueueAction(["autotune"])
   }
 
   Timer {
-    id: autoTuneTimer
-    interval: 50
+    id: controlDebounceTimer
+    interval: 60
     repeat: false
-    onTriggered: {
-      Util.execDetached(root.binScript + " autotune")
-      updateTimer.interval = 1200
-      updateTimer.restart()
+    onTriggered: root.dispatchNext()
+  }
+
+  Process {
+    id: actionProc
+    command: [root.binScript, "status"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        // Defer applying status if more slider drags are queued so UI stays responsive.
+        if (Object.keys(root.pendingControls).length === 0 && !root.pendingAction) {
+          root.handleStatus(text)
+        }
+        root.isCalibrating = false
+      }
+    }
+    onExited: {
+      root.dispatchNext()
     }
   }
 
@@ -95,16 +148,6 @@ Panel {
         root.handleStatus(text)
         root.isCalibrating = false
       }
-    }
-  }
-
-  Timer {
-    id: updateTimer
-    interval: 350
-    repeat: false
-    onTriggered: {
-      updateTimer.interval = 350
-      root.fetchStatus()
     }
   }
 
@@ -215,7 +258,7 @@ Panel {
 
             Text {
               textFormat: Text.PlainText
-              text: root.camName + " (" + root.devNode + ")"
+              text: root.devNode ? (root.camName + " (" + root.devNode + ")") : root.camName
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               font.bold: true

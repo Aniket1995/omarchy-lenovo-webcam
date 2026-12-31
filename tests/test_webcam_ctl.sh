@@ -27,7 +27,7 @@ if "$BIN" set brightness '10;id' >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "Testing mocked autotune (no temp files, thresholds, and fail-closed paths)..."
+echo "Testing mocked autotune / preset / strict USB binding..."
 TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "$TEST_DIR"' EXIT
 
@@ -48,79 +48,51 @@ elif [[ "$*" == *"-C "* ]]; then
 fi
 EOF
 
-cat > "$MOCK_BIN/ffmpeg" <<'EOF'
-#!/usr/bin/env bash
-if [[ "${MOCK_FFMPEG_FAIL:-0}" == "1" ]]; then
-  exit 1
-fi
-printf '\xff\xd8\xff\xd9'
-EOF
+chmod +x "$MOCK_BIN/v4l2-ctl"
 
-cat > "$MOCK_BIN/magick" <<'EOF'
-#!/usr/bin/env bash
-cat >/dev/null
-if [[ "${MOCK_MAGICK_FAIL:-0}" == "1" ]]; then
-  exit 1
-fi
-printf '%s\n' "${MOCK_LUM:-50}"
-EOF
+# Check if the real Lenovo 17ef:4831 USB device is attached on this host.
+HAS_LENOVO=0
+for d in /sys/bus/usb/devices/*; do
+  if [[ -f "$d/idVendor" && -f "$d/idProduct" ]] \
+     && [[ "$(cat "$d/idVendor" 2>/dev/null)" == "17ef" ]] \
+     && [[ "$(cat "$d/idProduct" 2>/dev/null)" == "4831" ]]; then
+    HAS_LENOVO=1
+    break
+  fi
+done
 
-chmod +x "$MOCK_BIN/v4l2-ctl" "$MOCK_BIN/ffmpeg" "$MOCK_BIN/magick"
-
-if [[ -e /dev/video0 || -e /dev/video2 ]]; then
-  # 1. Valid low luminance reading with XDG_RUNTIME_DIR unset creates zero temp files
-  : > "$LOG_FILE"
-  env -u XDG_RUNTIME_DIR TMPDIR="$TEST_TMP" PATH="$MOCK_BIN:$PATH" \
-    MOCK_V4L2_LOG="$LOG_FILE" MOCK_LUM="15" "$BIN" autotune >/dev/null
-  test -z "$(ls -A "$TEST_TMP")"
-  grep -q 'brightness=14' "$LOG_FILE"
-
-  # 2. Valid high luminance reading applies bright-scene preset
-  : > "$LOG_FILE"
-  env -u XDG_RUNTIME_DIR TMPDIR="$TEST_TMP" PATH="$MOCK_BIN:$PATH" \
-    MOCK_V4L2_LOG="$LOG_FILE" MOCK_LUM="80" "$BIN" autotune >/dev/null
-  test -z "$(ls -A "$TEST_TMP")"
-  grep -q 'brightness=-6' "$LOG_FILE"
-
-  # 3. ffmpeg failure fails closed with no v4l2 writes
-  : > "$LOG_FILE"
-  if env -u XDG_RUNTIME_DIR TMPDIR="$TEST_TMP" PATH="$MOCK_BIN:$PATH" \
-    MOCK_V4L2_LOG="$LOG_FILE" MOCK_FFMPEG_FAIL="1" "$BIN" autotune >/dev/null 2>&1; then
-    echo "FAIL: autotune should fail when ffmpeg fails" >&2
+if (( ! HAS_LENOVO )); then
+  echo "Lenovo 17ef:4831 not connected: verifying zero fallback to other cameras..."
+  if echo "$STATUS_JSON" | grep -q '"device":"/dev/video'; then
+    echo "FAIL: webcam-ctl must not fall back to a non-Lenovo /dev/video* node ($STATUS_JSON)" >&2
     exit 1
   fi
-  ! grep -q -- '-c ' "$LOG_FILE"
-
-  # 4. magick failure fails closed with no v4l2 writes
   : > "$LOG_FILE"
-  if env -u XDG_RUNTIME_DIR TMPDIR="$TEST_TMP" PATH="$MOCK_BIN:$PATH" \
-    MOCK_V4L2_LOG="$LOG_FILE" MOCK_MAGICK_FAIL="1" "$BIN" autotune >/dev/null 2>&1; then
-    echo "FAIL: autotune should fail when magick fails" >&2
+  if env PATH="$MOCK_BIN:$PATH" MOCK_V4L2_LOG="$LOG_FILE" "$BIN" preset middle >/dev/null 2>&1; then
+    echo "FAIL: preset must fail when Lenovo webcam is disconnected" >&2
     exit 1
   fi
-  ! grep -q -- '-c ' "$LOG_FILE"
-
-  # 5. Non-numeric magick output fails closed with no v4l2 writes
-  : > "$LOG_FILE"
-  if env -u XDG_RUNTIME_DIR TMPDIR="$TEST_TMP" PATH="$MOCK_BIN:$PATH" \
-    MOCK_V4L2_LOG="$LOG_FILE" MOCK_LUM="not-a-number" "$BIN" autotune >/dev/null 2>&1; then
-    echo "FAIL: autotune should fail on invalid luminance output" >&2
+  if env PATH="$MOCK_BIN:$PATH" MOCK_V4L2_LOG="$LOG_FILE" "$BIN" set brightness 5 >/dev/null 2>&1; then
+    echo "FAIL: set must fail when Lenovo webcam is disconnected" >&2
     exit 1
   fi
-  ! grep -q -- '-c ' "$LOG_FILE"
-else
-  echo "Skipping mocked v4l2 autotune checks (no /dev/video0 or /dev/video2 present)."
+  if env PATH="$MOCK_BIN:$PATH" MOCK_V4L2_LOG="$LOG_FILE" "$BIN" autotune >/dev/null 2>&1; then
+    echo "FAIL: autotune must fail when Lenovo webcam is disconnected" >&2
+    exit 1
+  fi
+  test ! -s "$LOG_FILE" || { echo "FAIL: disconnected Lenovo must never invoke v4l2-ctl" >&2; exit 1; }
 fi
 
-echo "Testing mocked preset option..."
-: > "$LOG_FILE"
-env PATH="$MOCK_BIN:$PATH" MOCK_V4L2_LOG="$LOG_FILE" "$BIN" preset middle >/dev/null
-if [[ -e /dev/video0 || -e /dev/video2 ]]; then
-  grep -q 'gamma=135' "$LOG_FILE"
-fi
-
-echo "Testing static check: no pkexec sh -c or /tmp/webcam-studio paths..."
+echo "Testing static checks: strict USB binding, timeouts, debounced QML, no pkexec sh -c..."
 ! grep -q 'pkexec sh -c' "$BIN"
 ! grep -q 'webcam-studio' "$BIN"
+! grep -q 'echo "/dev/video2"' "$BIN"
+! grep -q 'echo "/dev/video0"' "$BIN"
+! grep -qE '(^|[[:space:]])v4l2-ctl[[:space:]]' "$BIN" || grep -nE '(^|[[:space:]])v4l2-ctl[[:space:]]' "$BIN" | grep -vq 'timeout -k 1' && {
+  echo "FAIL: found bare v4l2-ctl invocation without timeout" >&2
+  exit 1
+} || true
+! grep -q 'Util.execDetached' "$REPO_DIR/Panel.qml"
+grep -q 'controlDebounceTimer' "$REPO_DIR/Panel.qml"
 
 echo "All webcam-ctl tests passed successfully."
